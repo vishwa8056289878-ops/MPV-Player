@@ -24,9 +24,15 @@ jobs:
         run: |
           flutter create --org com.example --platforms=android omni_video
           cd omni_video
-          flutter pub add media_kit media_kit_video media_kit_libs_video file_picker path_provider path
+          flutter pub add media_kit media_kit_video media_kit_libs_video "file_picker:^9.0.0" path_provider path
           cp ../lib/main.dart lib/main.dart
-          cp ../MainActivity.kt android/app/src/main/kotlin/com/example/omni_video/MainActivity.kt
+
+          KT_FILE=$(find .. -maxdepth 3 -iname "MainActivity.kt" -not -path "../omni_video/*" | head -n 1)
+          if [ -z "$KT_FILE" ]; then
+            echo "ERROR: MainActivity.kt not found in repository!"
+            exit 1
+          fi
+          cp "$KT_FILE" android/app/src/main/kotlin/com/example/omni_video/MainActivity.kt
 
           python3 - << 'EOF'
           import pathlib
@@ -69,7 +75,7 @@ jobs:
         run: |
           flutter create --org com.example --platforms=windows omni_video
           cd omni_video
-          flutter pub add media_kit media_kit_video media_kit_libs_video file_picker path_provider path
+          flutter pub add media_kit media_kit_video media_kit_libs_video "file_picker:^9.0.0" path_provider path
           Copy-Item ..\lib\main.dart lib\main.dart -Force
           flutter build windows --release
 
