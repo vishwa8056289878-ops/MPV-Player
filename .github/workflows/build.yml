@@ -35,7 +35,7 @@ jobs:
           cp "$KT_FILE" android/app/src/main/kotlin/com/example/omni_video/MainActivity.kt
 
           python3 - << 'EOF'
-          import pathlib
+          import os, pathlib, re
 
           manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml")
           perms = (
@@ -48,9 +48,20 @@ jobs:
           kts = pathlib.Path("android/app/build.gradle.kts")
           gvy = pathlib.Path("android/app/build.gradle")
           if kts.exists():
-              kts.write_text(kts.read_text() + '\ndependencies {\n    implementation("androidx.media3:media3-transformer:1.4.1")\n    implementation("androidx.media3:media3-common:1.4.1")\n}\n')
+              txt = kts.read_text().replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 36")
+              txt += '\ndependencies {\n    implementation("androidx.media3:media3-transformer:1.4.1")\n    implementation("androidx.media3:media3-common:1.4.1")\n}\n'
+              kts.write_text(txt)
           elif gvy.exists():
-              gvy.write_text(gvy.read_text() + "\ndependencies {\n    implementation 'androidx.media3:media3-transformer:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'\n}\n")
+              txt = gvy.read_text().replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36")
+              txt = txt.replace("compileSdk flutter.compileSdkVersion", "compileSdk 36")
+              txt += "\ndependencies {\n    implementation 'androidx.media3:media3-transformer:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'\n}\n"
+              gvy.write_text(txt)
+
+          pub_cache = pathlib.Path(os.environ.get("PUB_CACHE", pathlib.Path.home() / ".pub-cache"))
+          for fp in pub_cache.glob("hosted/pub.dev/file_picker*/android/build.gradle*"):
+              s = fp.read_text()
+              s = re.sub(r'(compileSdk(?:Version)?\s*=?\s*)(?:3[0-5]|2\d)', r'\g<1>36', s)
+              fp.write_text(s)
           EOF
 
           flutter build apk --release --split-per-abi
