@@ -1,0 +1,87 @@
+name: Build Offline OmniVideo
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Create & Configure Android App
+        run: |
+          flutter create --org com.example --platforms=android omni_video
+          cd omni_video
+          flutter pub add media_kit media_kit_video media_kit_libs_video file_picker path_provider path
+          cp ../lib/main.dart lib/main.dart
+          cp ../MainActivity.kt android/app/src/main/kotlin/com/example/omni_video/MainActivity.kt
+
+          python3 - << 'EOF'
+          import pathlib
+
+          manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          perms = (
+              '    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
+          )
+          manifest.write_text(manifest.read_text().replace("<application", perms + "    <application", 1))
+
+          kts = pathlib.Path("android/app/build.gradle.kts")
+          gvy = pathlib.Path("android/app/build.gradle")
+          if kts.exists():
+              kts.write_text(kts.read_text() + '\ndependencies {\n    implementation("androidx.media3:media3-transformer:1.4.1")\n    implementation("androidx.media3:media3-common:1.4.1")\n}\n')
+          elif gvy.exists():
+              gvy.write_text(gvy.read_text() + "\ndependencies {\n    implementation 'androidx.media3:media3-transformer:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'\n}\n")
+          EOF
+
+          flutter build apk --release --split-per-abi
+
+      - name: Upload Redmi Note 13 5G APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: omni-video-android-apk
+          path: omni_video/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Create, Build & Bundle FFmpeg
+        shell: pwsh
+        run: |
+          flutter create --org com.example --platforms=windows omni_video
+          cd omni_video
+          flutter pub add media_kit media_kit_video media_kit_libs_video file_picker path_provider path
+          Copy-Item ..\lib\main.dart lib\main.dart -Force
+          flutter build windows --release
+
+          $releaseDir = (Get-ChildItem -Path "build\windows" -Filter "omni_video.exe" -Recurse | Select-Object -First 1).DirectoryName
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp"
+          $ffmpegExe = Get-ChildItem -Path "ffmpeg_tmp" -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          Copy-Item $ffmpegExe.FullName "$releaseDir\ffmpeg.exe"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "..\OmniVideo-Windows-Offline.zip"
+
+      - name: Upload Windows Portable App
+        uses: actions/upload-artifact@v4
+        with:
+          name: omni-video-windows-portable
+          path: OmniVideo-Windows-Offline.zip
