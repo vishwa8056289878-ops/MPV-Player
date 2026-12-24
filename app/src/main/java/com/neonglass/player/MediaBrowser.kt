@@ -108,161 +108,193 @@ fun MediaBrowserScreen(
     folders: List<VideoFolder>,
     hasPermission: Boolean,
     aiStatus: String,
+    lastPlayedVideo: VideoItem?,
+    showFloatingPlayButton: Boolean,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
     onPickExternalFile: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPlayLast: () -> Unit,
     onVideoSelected: (VideoItem) -> Unit
 ) {
     var selectedFolder by remember { mutableStateOf<VideoFolder?>(null) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(14.dp)
     ) {
-        // Neon Glass Header
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .neonGlassCard(18)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .padding(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (selectedFolder != null) {
-                    IconButton(onClick = { selectedFolder = null }) {
-                        Icon(Icons.Default.ArrowBack, "Back", tint = NeonCyan)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .neonGlassCard(18)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    if (selectedFolder != null) {
+                        IconButton(onClick = { selectedFolder = null }) {
+                            Icon(Icons.Default.ArrowBack, "Back", tint = NeonCyan)
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = selectedFolder?.name ?: "NEONGLASS MPV",
+                            color = NeonCyan,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = aiStatus,
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-                Column {
-                    Text(
-                        text = selectedFolder?.name ?: "NEONGLASS MPV",
-                        color = NeonCyan,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 17.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = aiStatus,
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 11.sp
-                    )
+                Row {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, "Refresh", tint = Color.White)
+                    }
+                    IconButton(onClick = onPickExternalFile) {
+                        Icon(Icons.Default.FolderOpen, "Browse Any File", tint = NeonCyan)
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(Icons.Default.Settings, "Settings", tint = NeonMagenta)
+                    }
                 }
             }
-            Row {
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, "Refresh", tint = Color.White)
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (!hasPermission) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier.neonGlassCard(20).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Media Permission Required", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Grant video access to display all folders and movies on your phone.",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 13.sp
+                        )
+                        Button(
+                            onClick = onRequestPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonMagenta)
+                        ) {
+                            Text("Allow Video Access", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
-                IconButton(onClick = onPickExternalFile) {
-                    Icon(Icons.Default.FolderOpen, "Browse Any File", tint = NeonMagenta)
+            } else if (folders.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No videos found. Tap the folder icon above to open any file.", color = Color.White.copy(alpha = 0.7f))
+                }
+            } else if (selectedFolder == null) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(folders, key = { it.name }) { folder ->
+                        val hasLastPlayed = lastPlayedVideo?.folderName == folder.name
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .neonGlassCard(16)
+                                .clickable { selectedFolder = folder }
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Folder, null, tint = NeonCyan, modifier = Modifier.size(34.dp))
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.name,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${folder.videos.size} video${if (folder.videos.size == 1) "" else "s"}" +
+                                        if (hasLastPlayed) " • Last Played" else "",
+                                    color = NeonMagenta,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val currentVideos = folders.find { it.name == selectedFolder?.name }?.videos ?: selectedFolder!!.videos
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(currentVideos, key = { it.id }) { video ->
+                        val ext = video.name.substringAfterLast('.', "VID").uppercase()
+                        val resTag = when {
+                            video.height >= 2000 || video.width >= 3800 -> "4K"
+                            video.height >= 1000 -> "1080p"
+                            video.height >= 700 -> "720p"
+                            else -> "SD"
+                        }
+                        val isLastPlayed = lastPlayedVideo?.id == video.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .neonGlassCard(16)
+                                .clickable { onVideoSelected(video) }
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Movie,
+                                null,
+                                tint = if (isLastPlayed) NeonCyan else NeonMagenta,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = video.name,
+                                    color = if (isLastPlayed) NeonCyan else Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "$ext • $resTag • ${formatDuration(video.durationMs)} • ${formatFileSize(video.sizeBytes)}",
+                                    color = NeonCyan.copy(alpha = 0.85f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        if (!hasPermission) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    modifier = Modifier.neonGlassCard(20).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Media Permission Required", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(
-                        "Grant video access to display all folders and movies on your phone.",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp
-                    )
-                    Button(
-                        onClick = onRequestPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonMagenta)
-                    ) {
-                        Text("Allow Video Access", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        } else if (folders.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No videos found. Tap the folder icon above to open any file.", color = Color.White.copy(alpha = 0.7f))
-            }
-        } else if (selectedFolder == null) {
-            // Directory / Folder View
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(folders, key = { it.name }) { folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .neonGlassCard(16)
-                            .clickable { selectedFolder = folder }
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Folder, null, tint = NeonCyan, modifier = Modifier.size(34.dp))
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folder.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${folder.videos.size} video${if (folder.videos.size == 1) "" else "s"}",
-                                color = NeonMagenta,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            // Video Files inside Selected Folder
-            val currentVideos = folders.find { it.name == selectedFolder?.name }?.videos ?: selectedFolder!!.videos
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(currentVideos, key = { it.id }) { video ->
-                    val ext = video.name.substringAfterLast('.', "VID").uppercase()
-                    val resTag = when {
-                        video.height >= 2000 || video.width >= 3800 -> "4K"
-                        video.height >= 1000 -> "1080p"
-                        video.height >= 700 -> "720p"
-                        else -> "SD"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .neonGlassCard(16)
-                            .clickable { onVideoSelected(video) }
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Movie, null, tint = NeonMagenta, modifier = Modifier.size(32.dp))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = video.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "$ext • $resTag • ${formatDuration(video.durationMs)} • ${formatFileSize(video.sizeBytes)}",
-                                color = NeonCyan,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
+        if (showFloatingPlayButton) {
+            FloatingActionButton(
+                onClick = onPlayLast,
+                containerColor = NeonMagenta,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(22.dp)
+            ) {
+                Icon(Icons.Default.PlayArrow, "Resume Last Played")
             }
         }
     }
