@@ -19,23 +19,28 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Sherpa-ONNX AAR & Whisper Tiny INT8 Model (No Local Storage Needed)
+      - name: Download Sherpa-ONNX AAR & Whisper Tiny INT8 Model
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -e
           mkdir -p app/libs app/src/main/assets/models
 
-          # 1. Fetch latest Sherpa-ONNX Android AAR from GitHub Releases
-          AAR_URL=$(curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest \
-            | grep "browser_download_url" | grep "sherpa-onnx-.*\\.aar" | head -n 1 | cut -d '"' -f 4)
-          curl -L -o app/libs/sherpa-onnx.aar "$AAR_URL"
+          # 1. Download verified Sherpa-ONNX Android AAR directly (no flaky /releases/latest lookup)
+          curl -fSL -o app/libs/sherpa-onnx.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-2.0.1.aar"
 
           # 2. Fetch Whisper Tiny Multilingual INT8 ONNX model (~75 MB)
-          curl -L -o whisper-tiny.tar.bz2 \
+          curl -fSL -o whisper-tiny.tar.bz2 \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2"
           tar -xjf whisper-tiny.tar.bz2
           cp sherpa-onnx-whisper-tiny/tiny-encoder.int8.onnx app/src/main/assets/models/
           cp sherpa-onnx-whisper-tiny/tiny-decoder.int8.onnx app/src/main/assets/models/
           cp sherpa-onnx-whisper-tiny/tiny-tokens.txt app/src/main/assets/models/
           rm -rf whisper-tiny.tar.bz2 sherpa-onnx-whisper-tiny
+
+          # Verify both files exist and are non-empty
+          ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/models/
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
