@@ -7,22 +7,55 @@ const val PRESET_BALANCED_4K = "Balanced 4K HDR"
 const val PRESET_ULTRA_CACHE = "Ultra Cache 4K"
 const val PRESET_CPU_FALLBACK = "CPU Fallback"
 
-val DEFAULT_MPV_CONF = """# Tuned for Redmi Note 13 5G (Dimensity 6080, 10-bit AMOLED)
+val DEFAULT_MPV_CONF = """# --- Video & Hardware Decoding (4K HEVC 10-Bit HDR / Redmi Note 13 5G) ---
 vo=gpu
 gpu-context=android
 opengl-es=yes
 hwdec=mediacodec
 # hwdec=mediacodec-copy
 hwdec-codecs=h264,hevc,vp8,vp9,av1
-ao=audiotrack
 video-sync=audio
 framedrop=decoder+vo
 tone-mapping=bt.2446a
 hdr-compute-peak=no
 target-trc=auto
+
+# --- Audio ---
+ao=audiotrack
+audio-channels=stereo
+volume-max=200
+
+# --- Demuxer Cache ---
 cache=yes
 demuxer-max-bytes=150MiB
 demuxer-max-back-bytes=55MiB
+
+# --- Subtitles: Bold, Spaced & Live Font Switching ---
+embeddedfonts=no
+sub-ass-override=strip
+sub-bold=yes
+sub-font="Noto Sans"
+sub-font-size=56
+sub-scale=1.0
+sub-scale-by-window=yes
+sub-use-margins=yes
+sub-ass-force-margins=yes
+sub-fix-timing=yes
+sub-spacing=1.8
+sub-border-size=3.0
+sub-shadow-offset=1.8
+sub-margin-y=36
+sub-color="#FFFFFFFF"
+sub-border-color="#FF000000"
+sub-back-color="#00000000"
+
+# --- Forced Subtitles & Track Selection ---
+sid=auto
+sub-auto=fuzzy
+alang=ta,en
+slang=en,ta
+subs-with-matching-audio=forced
+sub-forced-events-only=no
 """.trimIndent()
 
 data class AppSettings(
@@ -47,20 +80,25 @@ data class AppSettings(
     val autoPip: Boolean = true,
     // Audio
     val stereoDownmix: Boolean = true,
-    val maxVolumeBoost: Int = 150,
-    // Subtitles (tuned against thin / joined glyphs)
-    val subFontFamily: String = "Auto", // Auto, sans-serif, Roboto, Noto Sans Tamil
-    val subFontSize: Int = 52,          // mpv pixel scale (24..90)
+    val maxVolumeBoost: Int = 200,
+    // Subtitles (unified across UI, MpvSubtitleManager & mpv.conf)
+    val subFontFamily: String = "Noto Sans",
+    val subFontSize: Int = 56,            // mpv pixel scale (24..90)
     val subBold: Boolean = true,
-    val subSpacing: Float = 1.5f,       // letter/glyph separation (0.0..6.0)
-    val subBorderSize: Float = 3.2f,    // thick black outline for sharp contrast
-    val subShadowOffset: Float = 1.5f,
-    val subMarginY: Int = 44,
+    val subSpacing: Float = 1.8f,         // Use 0.0 for Tamil / Indic scripts so vowel marks stay joined properly
+    val subBorderSize: Float = 3.0f,      // crisp outline without merging adjacent glyphs
+    val subShadowOffset: Float = 1.8f,
+    val subMarginY: Int = 36,
     val subColorHex: String = "#FFFFFFFF",
-    val subBgMode: String = "None",     // None, Translucent, Black
-    val subAssOverride: String = "force", // force, strip, scale, no
+    val subBorderColorHex: String = "#FF000000",
+    val subBgMode: String = "None",       // None, Translucent, Black
+    val subAssOverride: String = "strip", // strip, force, yes, no
     val embeddedFonts: Boolean = false,
     val subCodepage: String = "auto",
+    // Forced subtitles & language preference
+    val forcedOnlyMode: Boolean = false,
+    val preferredAudioLangs: String = "ta,en",
+    val preferredSubLangs: String = "en,ta",
     // Gestures
     val swipeGesturesEnabled: Boolean = true,
     val doubleTapSeekSec: Int = 10,
@@ -77,50 +115,78 @@ val SUB_COLOR_OPTIONS = listOf(
     "Magenta" to "#FFFF00E5"
 )
 
-val SUB_FONT_OPTIONS = listOf("Auto", "sans-serif", "Roboto", "Noto Sans Tamil")
-val ASS_OVERRIDE_OPTIONS = listOf("force", "strip", "scale", "no")
+val SUB_FONT_OPTIONS = listOf(
+    "Noto Sans",
+    "Noto Sans Tamil",
+    "Roboto",
+    "DejaVu Sans",
+    "Liberation Serif",
+    "Liberation Mono"
+)
+
+val ASS_OVERRIDE_OPTIONS = listOf("strip", "force", "yes", "no")
 val PRESET_OPTIONS = listOf(PRESET_BALANCED_4K, PRESET_ULTRA_CACHE, PRESET_CPU_FALLBACK)
+
+fun subBgHexForMode(mode: String): String = when (mode) {
+    "Black" -> "#E6000000"
+    "Translucent" -> "#80000000"
+    else -> "#00000000"
+}
 
 class PlayerPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("neonglass_mpv_prefs", Context.MODE_PRIVATE)
 
-    fun loadSettings(): AppSettings = AppSettings(
-        markLastPlayed = prefs.getBoolean("mark_last_played", true),
-        showFloatingPlayButton = prefs.getBoolean("show_fab", true),
-        resumePlayback = prefs.getBoolean("resume_playback", true),
-        excludedFolders = prefs.getStringSet("excluded_folders", emptySet())?.toSet() ?: emptySet(),
-        defaultSortMode = prefs.getString("sort_mode", "Date") ?: "Date",
-        gridLayout = prefs.getBoolean("grid_layout", false),
-        activePreset = prefs.getString("active_preset", PRESET_BALANCED_4K) ?: PRESET_BALANCED_4K,
-        hwDecMode = prefs.getString("hwdec", "mediacodec") ?: "mediacodec",
-        voMode = prefs.getString("vo", "gpu") ?: "gpu",
-        toneMapping = prefs.getString("tone_map", "bt.2446a") ?: "bt.2446a",
-        frameDrop = prefs.getString("framedrop", "decoder+vo") ?: "decoder+vo",
-        cacheSize = prefs.getString("cache_size", "150MiB") ?: "150MiB",
-        backCacheSize = prefs.getString("back_cache_size", "55MiB") ?: "55MiB",
-        defaultSpeed = prefs.getFloat("default_speed", 1.0f),
-        autoLandscape = prefs.getBoolean("auto_landscape", true),
-        keepScreenOn = prefs.getBoolean("keep_screen_on", true),
-        autoPip = prefs.getBoolean("auto_pip", true),
-        stereoDownmix = prefs.getBoolean("stereo_downmix", true),
-        maxVolumeBoost = prefs.getInt("max_vol_boost", 150),
-        subFontFamily = prefs.getString("sub_font_family", "Auto") ?: "Auto",
-        subFontSize = prefs.getInt("sub_font_size", 52),
-        subBold = prefs.getBoolean("sub_bold", true),
-        subSpacing = prefs.getFloat("sub_spacing", 1.5f),
-        subBorderSize = prefs.getFloat("sub_border_size", 3.2f),
-        subShadowOffset = prefs.getFloat("sub_shadow_offset", 1.5f),
-        subMarginY = prefs.getInt("sub_margin_y", 44),
-        subColorHex = prefs.getString("sub_color", "#FFFFFFFF") ?: "#FFFFFFFF",
-        subBgMode = prefs.getString("sub_bg", "None") ?: "None",
-        subAssOverride = prefs.getString("sub_ass_override", "force") ?: "force",
-        embeddedFonts = prefs.getBoolean("embedded_fonts", false),
-        subCodepage = prefs.getString("sub_codepage", "auto") ?: "auto",
-        swipeGesturesEnabled = prefs.getBoolean("swipe_gestures", true),
-        doubleTapSeekSec = prefs.getInt("double_tap_seek", 10),
-        customMpvConf = prefs.getString("mpv_conf", DEFAULT_MPV_CONF) ?: DEFAULT_MPV_CONF
-    )
+    fun loadSettings(): AppSettings {
+        val rawFont = prefs.getString("sub_font_family", "Noto Sans") ?: "Noto Sans"
+        val normalizedFont = when (rawFont) {
+            "Auto", "sans-serif", "" -> "Noto Sans"
+            else -> if (rawFont in SUB_FONT_OPTIONS) rawFont else "Noto Sans"
+        }
+        val rawOverride = prefs.getString("sub_ass_override", "strip") ?: "strip"
+        val normalizedOverride = if (rawOverride in ASS_OVERRIDE_OPTIONS) rawOverride else "strip"
+
+        return AppSettings(
+            markLastPlayed = prefs.getBoolean("mark_last_played", true),
+            showFloatingPlayButton = prefs.getBoolean("show_fab", true),
+            resumePlayback = prefs.getBoolean("resume_playback", true),
+            excludedFolders = prefs.getStringSet("excluded_folders", emptySet())?.toSet() ?: emptySet(),
+            defaultSortMode = prefs.getString("sort_mode", "Date") ?: "Date",
+            gridLayout = prefs.getBoolean("grid_layout", false),
+            activePreset = prefs.getString("active_preset", PRESET_BALANCED_4K) ?: PRESET_BALANCED_4K,
+            hwDecMode = prefs.getString("hwdec", "mediacodec") ?: "mediacodec",
+            voMode = prefs.getString("vo", "gpu") ?: "gpu",
+            toneMapping = prefs.getString("tone_map", "bt.2446a") ?: "bt.2446a",
+            frameDrop = prefs.getString("framedrop", "decoder+vo") ?: "decoder+vo",
+            cacheSize = prefs.getString("cache_size", "150MiB") ?: "150MiB",
+            backCacheSize = prefs.getString("back_cache_size", "55MiB") ?: "55MiB",
+            defaultSpeed = prefs.getFloat("default_speed", 1.0f),
+            autoLandscape = prefs.getBoolean("auto_landscape", true),
+            keepScreenOn = prefs.getBoolean("keep_screen_on", true),
+            autoPip = prefs.getBoolean("auto_pip", true),
+            stereoDownmix = prefs.getBoolean("stereo_downmix", true),
+            maxVolumeBoost = prefs.getInt("max_vol_boost", 200),
+            subFontFamily = normalizedFont,
+            subFontSize = prefs.getInt("sub_font_size", 56),
+            subBold = prefs.getBoolean("sub_bold", true),
+            subSpacing = prefs.getFloat("sub_spacing", 1.8f),
+            subBorderSize = prefs.getFloat("sub_border_size", 3.0f),
+            subShadowOffset = prefs.getFloat("sub_shadow_offset", 1.8f),
+            subMarginY = prefs.getInt("sub_margin_y", 36),
+            subColorHex = prefs.getString("sub_color", "#FFFFFFFF") ?: "#FFFFFFFF",
+            subBorderColorHex = prefs.getString("sub_border_color", "#FF000000") ?: "#FF000000",
+            subBgMode = prefs.getString("sub_bg", "None") ?: "None",
+            subAssOverride = normalizedOverride,
+            embeddedFonts = prefs.getBoolean("embedded_fonts", false),
+            subCodepage = prefs.getString("sub_codepage", "auto") ?: "auto",
+            forcedOnlyMode = prefs.getBoolean("forced_only_mode", false),
+            preferredAudioLangs = prefs.getString("preferred_audio_langs", "ta,en") ?: "ta,en",
+            preferredSubLangs = prefs.getString("preferred_sub_langs", "en,ta") ?: "en,ta",
+            swipeGesturesEnabled = prefs.getBoolean("swipe_gestures", true),
+            doubleTapSeekSec = prefs.getInt("double_tap_seek", 10),
+            customMpvConf = prefs.getString("mpv_conf", DEFAULT_MPV_CONF) ?: DEFAULT_MPV_CONF
+        )
+    }
 
     fun saveSettings(s: AppSettings) {
         prefs.edit()
@@ -151,10 +217,14 @@ class PlayerPreferences(context: Context) {
             .putFloat("sub_shadow_offset", s.subShadowOffset)
             .putInt("sub_margin_y", s.subMarginY)
             .putString("sub_color", s.subColorHex)
+            .putString("sub_border_color", s.subBorderColorHex)
             .putString("sub_bg", s.subBgMode)
             .putString("sub_ass_override", s.subAssOverride)
             .putBoolean("embedded_fonts", s.embeddedFonts)
             .putString("sub_codepage", s.subCodepage)
+            .putBoolean("forced_only_mode", s.forcedOnlyMode)
+            .putString("preferred_audio_langs", s.preferredAudioLangs)
+            .putString("preferred_sub_langs", s.preferredSubLangs)
             .putBoolean("swipe_gestures", s.swipeGesturesEnabled)
             .putInt("double_tap_seek", s.doubleTapSeekSec)
             .putString("mpv_conf", s.customMpvConf)
