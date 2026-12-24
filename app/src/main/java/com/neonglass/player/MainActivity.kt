@@ -103,7 +103,7 @@ fun NeonGlassApp(
         )
     }
     var folders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
-    var aiStatus by remember { mutableStateOf("Initializing Built-in Tamil Voice & AI...") }
+    var aiStatus by remember { mutableStateOf("Loading bundled AI & Tamil voice...") }
     var activeUri by remember { mutableStateOf(initialUri) }
     var activeTitle by remember { mutableStateOf(initialUri?.lastPathSegment ?: "NeonGlass Video") }
     var lastPlayedVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -128,7 +128,9 @@ fun NeonGlassApp(
     }
 
     LaunchedEffect(Unit) {
-        tamilPipeline.initialize { aiStatus = it }
+        launch {
+            tamilPipeline.initialize { status -> aiStatus = status }
+        }
         if (hasPermission) {
             folders = scanDeviceVideos(context)
         } else {
@@ -222,6 +224,7 @@ fun NeonGlassPlayerScreen(
     onUpdateAppSettings: (AppSettings) -> Unit,
     onBackToBrowser: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -236,6 +239,14 @@ fun NeonGlassPlayerScreen(
     var aiTamilDubActive by remember { mutableStateOf(false) }
     var aiTamilSubActive by remember { mutableStateOf(false) }
     var tamilSubText by remember { mutableStateOf("") }
+    var dubStatus by remember { mutableStateOf(aiStatus) }
+    var selectedAudioOrder by remember { mutableStateOf(0) }
+
+    LaunchedEffect(aiStatus, aiTamilDubActive, aiTamilSubActive) {
+        if (!aiTamilDubActive && !aiTamilSubActive) {
+            dubStatus = aiStatus
+        }
+    }
 
     // Embedded tracks
     var audioTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
@@ -260,7 +271,7 @@ fun NeonGlassPlayerScreen(
     var speed by remember { mutableStateOf(1.0) }
     var customConf by remember { mutableStateOf(appSettings.customMpvConf) }
 
-    // Sync Subtitle Appearance Settings directly to MPV embedded subtitles
+    // Sync Subtitle Appearance Settings directly to MPV embedded subtitles with clean spacing
     LaunchedEffect(
         appSettings.subColorHex,
         appSettings.subFontSizeSp,
@@ -278,8 +289,18 @@ fun NeonGlassPlayerScreen(
             sub-font-size=${(appSettings.subFontSizeSp * 2.5f).toInt()}
             sub-back-color=$bgHex
             sub-bold=${if (appSettings.subBold) "yes" else "no"}
+            sub-spacing=0.6
+            sub-border-size=2.2
+            sub-margin-y=36
             """.trimIndent()
         )
+    }
+
+    // Hide MPV's embedded subtitles while AI Tamil overlay is active to prevent double/overlapping text
+    LaunchedEffect(aiTamilSubActive, aiTamilDubActive) {
+        if (aiTamilSubActive || aiTamilDubActive) {
+            mpv.selectSubTrack(0)
+        }
     }
 
     // Poll MPV playback position & pause state
@@ -292,37 +313,41 @@ fun NeonGlassPlayerScreen(
         }
     }
 
-    // Continuous Offline Audio -> Built-in Tamil Voice Dub + Subtitles Loop
-    LaunchedEffect(videoUri, aiTamilDubActive, aiTamilSubActive) {
+    // Non-overlapping Audio -> Tamil Voice Dub + Subtitles Loop
+    LaunchedEffect(videoUri, aiTamilDubActive, aiTamilSubActive, selectedAudioOrder) {
         if (!aiTamilDubActive && !aiTamilSubActive) {
             tamilPipeline.stopSpeaking()
             mpv.setVolume(100.0)
             tamilSubText = ""
+            dubStatus = aiStatus
             return@LaunchedEffect
         }
 
         mpv.setVolume(if (aiTamilDubActive) 15.0 else 100.0)
+        dubStatus = if (aiTamilDubActive) "Listening for dialogue..." else "Tamil subtitles listening..."
 
-        var lastChunkBucket = -1L
+        var lastProcessedSec = -10.0
         while (isActive && (aiTamilDubActive || aiTamilSubActive)) {
             if (!mpv.isPaused()) {
                 val posSec = mpv.getTimePosSeconds()
-                val bucket = (posSec / 5.0).toLong()
-                if (bucket != lastChunkBucket) {
-                    lastChunkBucket = bucket
+                // Run next chunk cleanly after previous finishes (or immediately if user seeked)
+                if (posSec < lastProcessedSec || (posSec - lastProcessedSec) >= 2.0) {
+                    lastProcessedSec = posSec
                     val startUs = (posSec * 1_000_000.0).toLong()
-                    val translated = tamilPipeline.processChunk(
+                    val result = tamilPipeline.processChunk(
                         videoUri = videoUri,
                         startUs = startUs,
                         durationUs = 5_000_000L,
-                        speakTamil = aiTamilDubActive
+                        speakTamil = aiTamilDubActive,
+                        preferredAudioTrackOrder = selectedAudioOrder
                     )
-                    if (!translated.isNullOrBlank()) {
-                        tamilSubText = translated
+                    dubStatus = result.status
+                    if (!result.tamilText.isNullOrBlank()) {
+                        tamilSubText = result.tamilText
                     }
                 }
             }
-            delay(800)
+            delay(400)
         }
     }
 
@@ -354,7 +379,7 @@ fun NeonGlassPlayerScreen(
             }
         )
 
-        // 2. Customizable Tamil Subtitle Overlay (Defaults to Pure White, No Background)
+        // 2. Cleanly Spaced Tamil Subtitle Overlay (Defaults to Pure White, No Background)
         if ((aiTamilSubActive || aiTamilDubActive) && tamilSubText.isNotEmpty()) {
             val subBgColor = when (appSettings.subBgMode) {
                 "Black" -> Color.Black
@@ -364,14 +389,23 @@ fun NeonGlassPlayerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (showControls && !isLocked) 128.dp else 32.dp, start = 24.dp, end = 24.dp)
+                    .padding(
+                        bottom = if (showControls && !isLocked) 134.dp else 34.dp,
+                        start = 24.dp,
+                        end = 24.dp
+                    )
                     .background(subBgColor, RoundedCornerShape(8.dp))
-                    .padding(horizontal = if (appSettings.subBgMode == "None") 0.dp else 12.dp, vertical = 4.dp)
+                    .padding(
+                        horizontal = if (appSettings.subBgMode == "None") 0.dp else 12.dp,
+                        vertical = 4.dp
+                    )
             ) {
                 Text(
                     text = tamilSubText,
                     color = parseHexColor(appSettings.subColorHex),
                     fontSize = appSettings.subFontSizeSp.sp,
+                    lineHeight = (appSettings.subFontSizeSp * 1.45f).sp,
+                    letterSpacing = 0.4.sp,
                     fontWeight = if (appSettings.subBold) FontWeight.Bold else FontWeight.Normal,
                     textAlign = TextAlign.Center,
                     style = TextStyle(
@@ -424,10 +458,11 @@ fun NeonGlassPlayerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (aiTamilDubActive) "🔊 AI Tamil Dub Active (Offline)" else aiStatus,
+                            text = dubStatus,
                             color = if (aiTamilDubActive) NeonMagenta else NeonCyan,
                             fontSize = 11.sp,
-                            maxLines = 1
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -536,7 +571,7 @@ fun NeonGlassPlayerScreen(
             }
         }
 
-        // 5. Audio Track & AI Tamil Dub Dialog
+        // 5. Audio Track & AI Tamil Dub Dialog (with Built-in Voice Self-Test)
         if (showAudioDialog) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color(0x99000000)).clickable { showAudioDialog = false },
@@ -567,9 +602,21 @@ fun NeonGlassPlayerScreen(
                     ) {
                         Column {
                             Text("AI Live Tamil Dub (Built-in Voice)", color = NeonMagenta, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("100% offline Tamil voice + subtitles", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                            Text("Bundled Tamil neural voice + subtitles", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
                         }
                         if (aiTamilDubActive) Icon(Icons.Default.Check, null, tint = NeonCyan)
+                    }
+
+                    // One-tap self-test button for the bundled Tamil ONNX voice
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { tamilPipeline.testTamilVoice { dubStatus = it } }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.VolumeUp, null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Test Built-in Tamil Voice", color = NeonCyan, fontWeight = FontWeight.Bold)
                     }
 
                     HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
@@ -577,7 +624,7 @@ fun NeonGlassPlayerScreen(
                     if (audioTracks.isEmpty()) {
                         Text("Default Embedded Audio Track", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                     } else {
-                        audioTracks.forEach { track ->
+                        audioTracks.forEachIndexed { index, track ->
                             val label = buildString {
                                 append("Track ${track.id}")
                                 if (track.lang.isNotBlank()) append(" [${track.lang.uppercase()}]")
@@ -587,6 +634,7 @@ fun NeonGlassPlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        selectedAudioOrder = index
                                         aiTamilDubActive = false
                                         mpv.setVolume(100.0)
                                         mpv.selectAudioTrack(track.id)
@@ -636,7 +684,6 @@ fun NeonGlassPlayerScreen(
                         if (aiTamilSubActive) Icon(Icons.Default.Check, null, tint = NeonCyan)
                     }
 
-                    // Quick In-Player Font Size & Colour Controls
                     Text("Size: ${appSettings.subFontSizeSp.toInt()} sp", color = Color.White, fontSize = 12.sp)
                     Slider(
                         value = appSettings.subFontSizeSp,
@@ -672,6 +719,7 @@ fun NeonGlassPlayerScreen(
                         val label = "Sub ${track.id} ${if (track.lang.isNotBlank()) "[${track.lang.uppercase()}]" else ""} ${track.title}".trim()
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable {
+                                aiTamilSubActive = false
                                 mpv.selectSubTrack(track.id)
                                 showSubDialog = false
                             }.padding(vertical = 6.dp),
