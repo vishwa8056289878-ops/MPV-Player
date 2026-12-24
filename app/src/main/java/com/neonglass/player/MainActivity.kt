@@ -42,9 +42,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
@@ -222,7 +224,7 @@ fun NeonGlassApp(
                 },
                 onApplyMpvConf = { conf ->
                     updateSettings(settings.copy(customMpvConf = conf))
-                    mpv.applyConfLines(conf, startup = false)
+                    mpv.saveAndApplyConf(conf)
                     Toast.makeText(context, "mpv.conf applied & saved", Toast.LENGTH_SHORT).show()
                 },
                 onBack = { showSettingsScreen = false }
@@ -333,6 +335,7 @@ fun NeonGlassPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxSystemVol = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
@@ -347,11 +350,12 @@ fun NeonGlassPlayerScreen(
     var currentPos by remember { mutableStateOf(0.0) }
     var totalDuration by remember { mutableStateOf(0.0) }
     var resumedOnce by remember(videoUri) { mutableStateOf(false) }
+    var fileLoadedHandled by remember(videoUri) { mutableStateOf(false) }
     var surfaceReady by remember { mutableStateOf(false) }
 
-    var audioTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
-    var subTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
-    var chapters by remember { mutableStateOf<List<MpvChapter>>(emptyList()) }
+    var audioTracks by remember(videoUri) { mutableStateOf<List<MpvTrack>>(emptyList()) }
+    var subTracks by remember(videoUri) { mutableStateOf<List<SubtitleTrackInfo>>(emptyList()) }
+    var chapters by remember(videoUri) { mutableStateOf<List<MpvChapter>>(emptyList()) }
     var stats by remember { mutableStateOf(PlaybackStats()) }
 
     val aspectModes = listOf("Fit", "Fill", "Stretch", "16:9", "4:3", "21:9")
@@ -365,19 +369,26 @@ fun NeonGlassPlayerScreen(
     var contrastEq by remember { mutableStateOf(0) }
     var saturationEq by remember { mutableStateOf(0) }
     var gammaEq by remember { mutableStateOf(0) }
-    var abStep by remember { mutableStateOf(0) } // 0=Off, 1=A Set, 2=Active
+    var abStep by remember { mutableStateOf(0) }
 
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var interactionTick by remember { mutableStateOf(0) }
 
     val extSubPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            val loadedName = mpv.addExternalSubtitleFromUri(uri)
-            if (loadedName != null) {
-                mpv.applySubtitleStyle(settings)
-                Toast.makeText(context, "Loaded subtitle: $loadedName", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Failed to load subtitle file", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    MpvSubtitleManager.copyExternalSubtitleToCache(context, uri)
+                }
+                if (copied != null) {
+                    val (file, displayName) = copied
+                    mpv.attachExternalSubtitleFile(file, displayName, settings)
+                    delay(180)
+                    subTracks = mpv.getSubtitleTracks()
+                    Toast.makeText(context, "Loaded subtitle: $displayName", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Failed to load subtitle file", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -399,13 +410,29 @@ fun NeonGlassPlayerScreen(
         }
     }
 
-    // Poll position, duration, stats & resume saved position
-    LaunchedEffect(videoUri) {
+    // Poll position, duration, stats, resume position & file-loaded sidecar/forced setup
+    LaunchedEffect(videoUri, surfaceReady) {
         var tick = 0
+        val expectedPath = videoUri.toString()
         while (isActive) {
             currentPos = mpv.getTimePosSeconds()
             totalDuration = mpv.getDurationSeconds()
             isPaused = mpv.isPaused()
+
+            val loadedPath = mpv.getLoadedPath()
+            val pathReady = loadedPath == expectedPath || (tick >= 2 && loadedPath.isNotEmpty())
+            if (surfaceReady && !fileLoadedHandled && pathReady && (mpv.getTrackCount() > 0 || totalDuration > 0.0)) {
+                fileLoadedHandled = true
+                val sidecars = withContext(Dispatchers.IO) {
+                    mpv.collectSidecarSubtitles(expectedPath)
+                }
+                mpv.finishFileLoaded(sidecars, settings)
+                delay(200)
+                audioTracks = mpv.getTracks("audio")
+                subTracks = mpv.getSubtitleTracks()
+                chapters = mpv.getChapters()
+            }
+
             if (settings.resumePlayback && !resumedOnce && totalDuration > 15.0) {
                 val savedPos = prefs.getPosition(videoUri.toString())
                 if (savedPos > 5.0 && savedPos < totalDuration - 10.0) {
@@ -458,7 +485,7 @@ fun NeonGlassPlayerScreen(
             }
         )
 
-        // 2. Touch Gesture Layer (Tap, Double-Tap Seek, Left Brightness, Right Volume, Horizontal Seek)
+        // 2. Touch Gesture Layer
         if (!inPipMode) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -491,7 +518,7 @@ fun NeonGlassPlayerScreen(
                     }
                     .pointerInput(isLocked, settings.swipeGesturesEnabled) {
                         if (isLocked || !settings.swipeGesturesEnabled) return@pointerInput
-                        var mode = 0 // 0=none, 1=seek, 2=brightness, 3=volume
+                        var mode = 0
                         var startPos = 0.0
                         var accX = 0f
                         var accY = 0f
@@ -577,7 +604,6 @@ fun NeonGlassPlayerScreen(
 
         // 6. Glass-Neon Top & Bottom Controls
         if (showControls && !isLocked && !inPipMode) {
-            // Top Bar
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -623,7 +649,6 @@ fun NeonGlassPlayerScreen(
                 }
             }
 
-            // Bottom Dock
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -683,7 +708,7 @@ fun NeonGlassPlayerScreen(
                         Icon(Icons.Default.Audiotrack, "Audio", tint = NeonCyan)
                     }
                     IconButton(onClick = {
-                        subTracks = mpv.getTracks("sub")
+                        subTracks = mpv.getSubtitleTracks()
                         showSubDialog = true
                     }) {
                         Icon(Icons.Default.Subtitles, "Subtitles", tint = NeonMagenta)
@@ -700,7 +725,19 @@ fun NeonGlassPlayerScreen(
                 stereoDownmix = settings.stereoDownmix,
                 volumeBoost = volumeBoost,
                 maxVolumeBoost = settings.maxVolumeBoost,
-                onSelectTrack = { mpv.selectAudioTrack(it) },
+                onSelectTrack = { id ->
+                    mpv.selectAudioTrack(id)
+                    if (settings.forcedOnlyMode) {
+                        scope.launch {
+                            delay(150)
+                            val picked = mpv.selectBestForcedTrack()
+                            subTracks = mpv.getSubtitleTracks()
+                            if (picked != null) {
+                                Toast.makeText(context, "Forced: ${picked.displayLabel}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
                 onAudioDelayChange = { audioDelay = it; mpv.setAudioDelay(it) },
                 onToggleStereo = {
                     onUpdateSettings(settings.copy(stereoDownmix = it))
@@ -719,9 +756,43 @@ fun NeonGlassPlayerScreen(
                 tracks = subTracks,
                 settings = settings,
                 subDelay = subDelay,
-                onSelectTrack = { mpv.selectSubTrack(it) },
+                onSelectTrack = { track ->
+                    mpv.selectSubtitleTrack(track, settings.forcedOnlyMode)
+                    subTracks = mpv.getSubtitleTracks()
+                },
+                onPickForcedTrack = {
+                    val picked = mpv.selectBestForcedTrack()
+                    val updated = settings.copy(forcedOnlyMode = true)
+                    onUpdateSettings(updated)
+                    subTracks = mpv.getSubtitleTracks()
+                    val msg = if (picked != null) "Selected forced: ${picked.displayLabel}"
+                    else "No dedicated forced track; showing forced events only"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+                onRefreshTracks = {
+                    subTracks = mpv.getSubtitleTracks()
+                },
+                onReloadStyle = {
+                    mpv.applySubtitleStyle(settings, forceReload = true)
+                    subTracks = mpv.getSubtitleTracks()
+                    Toast.makeText(context, "Subtitles reloaded", Toast.LENGTH_SHORT).show()
+                },
                 onLoadExternalFile = { extSubPicker.launch(arrayOf("*/*")) },
-                onUpdateSettings = onUpdateSettings,
+                onUpdateSettings = { updated ->
+                    val forcedChanged = updated.forcedOnlyMode != settings.forcedOnlyMode
+                    onUpdateSettings(updated)
+                    if (forcedChanged) {
+                        val picked = if (updated.forcedOnlyMode) mpv.selectBestForcedTrack() else null
+                        mpv.applySubtitleStyle(updated, forceReload = true)
+                        subTracks = mpv.getSubtitleTracks()
+                        val msg = when {
+                            updated.forcedOnlyMode && picked != null -> "Forced: ${picked.displayLabel}"
+                            updated.forcedOnlyMode -> "Forced events only enabled"
+                            else -> "Showing full subtitles"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onSubDelayChange = { subDelay = it; mpv.setSubDelay(it) },
                 onDismiss = { showSubDialog = false }
             )
@@ -757,22 +828,22 @@ fun NeonGlassPlayerScreen(
                         gestureHudText = "Preset: $p"
                     },
                     onCycleHwDec = {
-                        val n = hwModes[(hwModes.indexOf(settings.hwDecMode) + 1) % hwModes.size]
+                        val n = hwModes[(hwModes.indexOf(settings.hwDecMode).coerceAtLeast(0) + 1) % hwModes.size]
                         mpv.setHwDec(n)
                         onUpdateSettings(settings.copy(hwDecMode = n))
                     },
                     onCycleToneMap = {
-                        val n = tmModes[(tmModes.indexOf(settings.toneMapping) + 1) % tmModes.size]
+                        val n = tmModes[(tmModes.indexOf(settings.toneMapping).coerceAtLeast(0) + 1) % tmModes.size]
                         mpv.setToneMapping(n)
                         onUpdateSettings(settings.copy(toneMapping = n))
                     },
                     onCycleFrameDrop = {
-                        val n = fdModes[(fdModes.indexOf(settings.frameDrop) + 1) % fdModes.size]
+                        val n = fdModes[(fdModes.indexOf(settings.frameDrop).coerceAtLeast(0) + 1) % fdModes.size]
                         mpv.setFrameDrop(n)
                         onUpdateSettings(settings.copy(frameDrop = n))
                     },
                     onCycleCache = {
-                        val n = cacheModes[(cacheModes.indexOf(settings.cacheSize) + 1) % cacheModes.size]
+                        val n = cacheModes[(cacheModes.indexOf(settings.cacheSize).coerceAtLeast(0) + 1) % cacheModes.size]
                         mpv.setCacheSize(n)
                         onUpdateSettings(settings.copy(cacheSize = n))
                     },
@@ -805,8 +876,8 @@ fun NeonGlassPlayerScreen(
                     onJumpChapter = { mpv.jumpToChapter(it); showEngineDrawer = false },
                     onApplyConf = { conf ->
                         onUpdateSettings(settings.copy(customMpvConf = conf))
-                        mpv.applyConfLines(conf, startup = false)
-                        Toast.makeText(context, "mpv.conf applied", Toast.LENGTH_SHORT).show()
+                        mpv.saveAndApplyConf(conf)
+                        Toast.makeText(context, "mpv.conf applied & saved", Toast.LENGTH_SHORT).show()
                     },
                     onClose = { showEngineDrawer = false }
                 )
