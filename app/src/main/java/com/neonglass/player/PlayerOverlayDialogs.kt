@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 @Composable
 fun AudioTrackDialog(
@@ -39,7 +40,7 @@ fun AudioTrackDialog(
         Column(
             modifier = Modifier
                 .width(340.dp)
-                .heightIn(max = 360.dp)
+                .heightIn(max = 380.dp)
                 .neonGlassCard(20)
                 .clickable(enabled = false) {}
                 .padding(16.dp)
@@ -61,9 +62,9 @@ fun AudioTrackDialog(
                 tracks.forEach { t ->
                     val label = buildString {
                         append("Track ${t.id}")
-                        if (t.lang.isNotBlank()) append(" [${t.lang.uppercase()}]")
+                        if (t.lang.isNotBlank()) append(" [${t.lang.uppercase(Locale.US)}]")
                         if (t.title.isNotBlank()) append(" • ${t.title}")
-                        if (t.codec.isNotBlank()) append(" (${t.codec.uppercase()}${if (t.channels > 0) " ${t.channels}ch" else ""})")
+                        if (t.codec.isNotBlank()) append(" (${t.codec.uppercase(Locale.US)}${if (t.channels > 0) " ${t.channels}ch" else ""})")
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable { onSelectTrack(t.id); onDismiss() }.padding(vertical = 7.dp),
@@ -95,71 +96,192 @@ fun AudioTrackDialog(
 
 @Composable
 fun SubtitleDialog(
-    tracks: List<MpvTrack>,
+    tracks: List<SubtitleTrackInfo>,
     settings: AppSettings,
     subDelay: Double,
-    onSelectTrack: (Int) -> Unit,
+    onSelectTrack: (SubtitleTrackInfo?) -> Unit,
+    onPickForcedTrack: () -> Unit,
+    onRefreshTracks: () -> Unit,
+    onReloadStyle: () -> Unit,
     onLoadExternalFile: () -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onSubDelayChange: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val activeTrack = tracks.firstOrNull { it.isSelected }
+    val bgModes = listOf("None", "Translucent", "Black")
+
     Box(
         modifier = Modifier.fillMaxSize().background(Color(0x99000000)).clickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .width(350.dp)
-                .heightIn(max = 380.dp)
+                .width(360.dp)
+                .heightIn(max = 420.dp)
                 .neonGlassCard(20)
                 .clickable(enabled = false) {}
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("SUBTITLES & CRISP STYLE", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-
-            OutlinedButton(onClick = onLoadExternalFile, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.FolderOpen, null, tint = NeonMagenta, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Load External .SRT / .ASS / .VTT", color = NeonMagenta, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("SUBTITLES & CRISP STYLE", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Row {
+                    IconButton(onClick = onRefreshTracks, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Refresh, "Refresh tracks", tint = NeonCyan, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
 
-            Row(modifier = Modifier.fillMaxWidth().clickable { onSelectTrack(0); onDismiss() }.padding(vertical = 5.dp)) {
-                Text("Disable Subtitles", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+            // Quick Actions Row
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onLoadExternalFile, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Icon(Icons.Default.FolderOpen, null, tint = NeonMagenta, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Load .SRT/.ASS", color = NeonMagenta, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(onClick = onPickForcedTrack, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("Pick Forced", color = NeonCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
-            tracks.forEach { t ->
-                val label = buildString {
-                    append("Sub ${t.id}")
-                    if (t.lang.isNotBlank()) append(" [${t.lang.uppercase()}]")
-                    if (t.title.isNotBlank()) append(" • ${t.title}")
-                    if (t.codec.isNotBlank()) append(" (${t.codec.uppercase()})")
+
+            // Track List
+            Row(modifier = Modifier.fillMaxWidth().clickable { onSelectTrack(null); onDismiss() }.padding(vertical = 4.dp)) {
+                Text("Disable Subtitles", color = if (activeTrack == null) NeonCyan else Color.White.copy(alpha = 0.75f), fontSize = 12.5.sp)
+            }
+            if (tracks.isEmpty()) {
+                Text("No subtitle tracks detected yet.", color = Color.Gray, fontSize = 11.5.sp)
+            } else {
+                tracks.forEach { t ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onSelectTrack(t); onDismiss() }.padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = t.displayLabel,
+                            color = if (t.isSelected) NeonCyan else if (t.looksForced) NeonMagenta else Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (t.isSelected) Icon(Icons.Default.Check, null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                    }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onSelectTrack(t.id); onDismiss() }.padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(label, color = if (t.selected) NeonCyan else Color.White, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-                    if (t.selected) Icon(Icons.Default.Check, null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+            }
+
+            if (activeTrack?.isBitmap == true) {
+                Text(
+                    "Note: This is a bitmap track (PGS/DVD/DVB). Font, bold, spacing & colour only apply to text subtitles (SRT/ASS/VTT).",
+                    color = Color(0xFFFFB74D),
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Forced Subtitles Only", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Shows forced signs/dialogue lines only", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
                 }
+                Switch(
+                    checked = settings.forcedOnlyMode,
+                    onCheckedChange = { onUpdateSettings(settings.copy(forcedOnlyMode = it)) }
+                )
             }
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+
+            // Quick Script Presets
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier.weight(1f).neonGlassPill(NeonCyan).clickable {
+                        onUpdateSettings(
+                            settings.copy(
+                                subFontFamily = "Noto Sans",
+                                subBold = true,
+                                subFontSize = 56,
+                                subSpacing = 1.8f,
+                                subBorderSize = 3.0f,
+                                subShadowOffset = 1.8f,
+                                subAssOverride = "strip",
+                                embeddedFonts = false
+                            )
+                        )
+                    }.padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("English Crisp", color = NeonCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier.weight(1f).neonGlassPill(NeonMagenta).clickable {
+                        onUpdateSettings(
+                            settings.copy(
+                                subFontFamily = "Noto Sans Tamil",
+                                subBold = true,
+                                subFontSize = 56,
+                                subSpacing = 0.0f,
+                                subBorderSize = 2.8f,
+                                subShadowOffset = 1.8f,
+                                subAssOverride = "strip",
+                                embeddedFonts = false
+                            )
+                        )
+                    }.padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Tamil Crisp (0 sp)", color = NeonMagenta, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // Font Family Cycle
+            Row(
+                modifier = Modifier.fillMaxWidth().neonGlassPill().clickable {
+                    val idx = SUB_FONT_OPTIONS.indexOf(settings.subFontFamily).let { if (it < 0) 0 else it }
+                    val next = SUB_FONT_OPTIONS[(idx + 1) % SUB_FONT_OPTIONS.size]
+                    val adjustedSpacing = when {
+                        next == "Noto Sans Tamil" -> 0.0f
+                        settings.subFontFamily == "Noto Sans Tamil" && settings.subSpacing == 0.0f -> 1.8f
+                        else -> settings.subSpacing
+                    }
+                    onUpdateSettings(settings.copy(subFontFamily = next, subSpacing = adjustedSpacing))
+                }.padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Font Family (Tap to switch)", color = Color.White, fontSize = 12.sp)
+                Text(settings.subFontFamily, color = NeonCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Bold Text (Anti-Thin)", color = Color.White, fontSize = 12.sp)
                 Switch(checked = settings.subBold, onCheckedChange = { onUpdateSettings(settings.copy(subBold = it)) })
             }
             Text("Font Size: ${settings.subFontSize}", color = Color.White, fontSize = 12.sp)
-            Slider(value = settings.subFontSize.toFloat(), onValueChange = { onUpdateSettings(settings.copy(subFontSize = it.toInt())) }, valueRange = 24f..86f)
+            Slider(value = settings.subFontSize.toFloat(), onValueChange = { onUpdateSettings(settings.copy(subFontSize = it.toInt())) }, valueRange = 24f..90f)
 
-            Text("Letter Spacing: ${"%.1f".format(settings.subSpacing)} (Anti-Joined)", color = Color.White, fontSize = 12.sp)
+            Text(
+                "Letter Spacing: ${String.format(Locale.US, "%.1f", settings.subSpacing)}" +
+                    if (settings.subFontFamily == "Noto Sans Tamil") " (keep 0.0 for Tamil)" else " (Anti-Joined)",
+                color = Color.White,
+                fontSize = 12.sp
+            )
             Slider(value = settings.subSpacing, onValueChange = { onUpdateSettings(settings.copy(subSpacing = it)) }, valueRange = 0f..6f)
 
-            Text("Outline Thickness: ${"%.1f".format(settings.subBorderSize)}", color = Color.White, fontSize = 12.sp)
+            Text("Outline Thickness: ${String.format(Locale.US, "%.1f", settings.subBorderSize)}", color = Color.White, fontSize = 12.sp)
             Slider(value = settings.subBorderSize, onValueChange = { onUpdateSettings(settings.copy(subBorderSize = it)) }, valueRange = 0f..6f)
+
+            Text("Shadow Depth: ${String.format(Locale.US, "%.1f", settings.subShadowOffset)}", color = Color.White, fontSize = 12.sp)
+            Slider(value = settings.subShadowOffset, onValueChange = { onUpdateSettings(settings.copy(subShadowOffset = it)) }, valueRange = 0f..4f)
+
+            Text("Vertical Margin: ${settings.subMarginY}", color = Color.White, fontSize = 12.sp)
+            Slider(value = settings.subMarginY.toFloat(), onValueChange = { onUpdateSettings(settings.copy(subMarginY = it.toInt())) }, valueRange = 10f..120f)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 SUB_COLOR_OPTIONS.forEach { (_, hex) ->
@@ -174,17 +296,35 @@ fun SubtitleDialog(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().neonGlassPill().clickable {
-                    val next = ASS_OVERRIDE_OPTIONS[(ASS_OVERRIDE_OPTIONS.indexOf(settings.subAssOverride) + 1) % ASS_OVERRIDE_OPTIONS.size]
-                    onUpdateSettings(settings.copy(subAssOverride = next))
-                }.padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("ASS Override", color = Color.White, fontSize = 12.sp)
-                Text(settings.subAssOverride, color = NeonCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.weight(1f).neonGlassPill().clickable {
+                        val next = ASS_OVERRIDE_OPTIONS[(ASS_OVERRIDE_OPTIONS.indexOf(settings.subAssOverride).coerceAtLeast(0) + 1) % ASS_OVERRIDE_OPTIONS.size]
+                        onUpdateSettings(settings.copy(subAssOverride = next))
+                    }.padding(horizontal = 8.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("ASS", color = Color.White, fontSize = 11.5.sp)
+                    Text(settings.subAssOverride, color = NeonCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier.weight(1f).neonGlassPill().clickable {
+                        val next = bgModes[(bgModes.indexOf(settings.subBgMode).coerceAtLeast(0) + 1) % bgModes.size]
+                        onUpdateSettings(settings.copy(subBgMode = next))
+                    }.padding(horizontal = 8.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("BG", color = Color.White, fontSize = 11.5.sp)
+                    Text(settings.subBgMode, color = NeonCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
             }
+
             InlineDelayRow("Sub Delay", subDelay, onSubDelayChange)
+
+            OutlinedButton(onClick = onReloadStyle, modifier = Modifier.fillMaxWidth()) {
+                Text("Redraw / Reload Active Subtitle", color = NeonCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -264,7 +404,7 @@ fun AdvancedEngineDrawer(
             Switch(checked = showStats, onCheckedChange = onToggleStats)
         }
 
-        Text("Speed: ${"%.2f".format(speed)}x", color = NeonCyan, fontSize = 12.sp)
+        Text("Speed: ${String.format(Locale.US, "%.2f", speed)}x", color = NeonCyan, fontSize = 12.sp)
         Slider(value = speed.toFloat(), onValueChange = { onSpeedChange(it.toDouble()) }, valueRange = 0.25f..3.0f)
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
@@ -307,7 +447,7 @@ fun AdvancedEngineDrawer(
             onClick = { onApplyConf(confText) },
             colors = ButtonDefaults.buttonColors(containerColor = NeonMagenta),
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Apply mpv.conf", color = Color.White, fontWeight = FontWeight.Bold) }
+        ) { Text("Apply & Save mpv.conf", color = Color.White, fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -349,7 +489,7 @@ private fun DrawerCycleRow(label: String, value: String, onClick: () -> Unit) {
 @Composable
 private fun InlineDelayRow(label: String, delaySec: Double, onUpdate: (Double) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("$label: ${"%+.1f".format(delaySec)}s", color = Color.White, fontSize = 12.sp)
+        Text("$label: ${String.format(Locale.US, "%+.1f", delaySec)}s", color = Color.White, fontSize = 12.sp)
         Row {
             IconButton(onClick = { onUpdate(delaySec - 0.1) }, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Default.Remove, "Minus", tint = NeonCyan)
