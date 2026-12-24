@@ -1,8 +1,8 @@
-name: Build NeonGlassMPV APK (Pure Video Player)
+name: Build NeonGlass MPV APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -16,19 +16,76 @@ jobs:
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
           distribution: 'temurin'
+          java-version: '21'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
+      - name: Ensure Android SDK licenses are accepted
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
 
-      - name: Build arm64-v8a Debug APK
-        run: gradle assembleDebug
+      - name: Bundle Regular and Bold subtitle fonts for libass
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            fontconfig fonts-noto-core fonts-dejavu-core fonts-liberation2 || true
+          sudo apt-get install -y --no-install-recommends fonts-roboto-unhinted || \
+            sudo apt-get install -y --no-install-recommends fonts-roboto || true
 
-      - name: Upload APK Artifact
+          FONTS_DIR="app/src/main/assets/fonts"
+          mkdir -p "$FONTS_DIR"
+
+          copy_font() {
+            local pattern="$1"
+            local dest="$2"
+            local src
+            src="$(find /usr/share/fonts -type f -iname "$pattern" | head -n 1 || true)"
+            if [ -n "$src" ] && [ -s "$src" ]; then
+              cp -f "$src" "$FONTS_DIR/$dest"
+              echo "Copied $src -> $FONTS_DIR/$dest"
+            else
+              echo "WARNING: Font not found for pattern $pattern"
+            fi
+          }
+
+          copy_font "NotoSans-Regular.ttf"        "NotoSans-Regular.ttf"
+          copy_font "NotoSans-Bold.ttf"           "NotoSans-Bold.ttf"
+          copy_font "NotoSansTamil-Regular.ttf"   "NotoSansTamil-Regular.ttf"
+          copy_font "NotoSansTamil-Bold.ttf"      "NotoSansTamil-Bold.ttf"
+          copy_font "Roboto-Regular.ttf"          "Roboto-Regular.ttf"
+          copy_font "Roboto-Bold.ttf"             "Roboto-Bold.ttf"
+          copy_font "DejaVuSans.ttf"              "DejaVuSans.ttf"
+          copy_font "DejaVuSans-Bold.ttf"         "DejaVuSans-Bold.ttf"
+          copy_font "LiberationSerif-Regular.ttf" "LiberationSerif-Regular.ttf"
+          copy_font "LiberationSerif-Bold.ttf"    "LiberationSerif-Bold.ttf"
+          copy_font "LiberationMono-Regular.ttf"  "LiberationMono-Regular.ttf"
+          copy_font "LiberationMono-Bold.ttf"     "LiberationMono-Bold.ttf"
+
+          if [ -s "$FONTS_DIR/NotoSans-Bold.ttf" ]; then
+            cp -f "$FONTS_DIR/NotoSans-Bold.ttf" "app/src/main/assets/subfont.ttf"
+          elif [ -s "$FONTS_DIR/DejaVuSans-Bold.ttf" ]; then
+            cp -f "$FONTS_DIR/DejaVuSans-Bold.ttf" "app/src/main/assets/subfont.ttf"
+          else
+            echo "ERROR: No bold fallback font was copied."
+            exit 1
+          fi
+
+          echo "=== Verified bundled font families ==="
+          for f in "$FONTS_DIR"/*.ttf; do
+            fc-query --format='%{family[0]} | %{style[0]} | %{file}\n' "$f" || true
+          done
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NeonGlassMPV-PlayerOnly-arm64-v8a
+          name: NeonGlass-MPV-Pure-Debug
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
