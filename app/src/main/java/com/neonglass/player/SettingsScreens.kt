@@ -222,8 +222,7 @@ fun SettingsRootScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "தமிழ் துணைத்தலைப்பு மாதிரி
-Crisp bold readable subtitle",
+                                text = "தமிழ் துணைத்தலைப்பு மாதிரி\nCrisp bold readable subtitle",
                                 color = parseHexColor(settings.subColorHex),
                                 fontSize = (settings.subFontSize / 2.6f).coerceIn(13f, 28f).sp,
                                 lineHeight = (settings.subFontSize / 2.0f).coerceIn(18f, 38f).sp,
