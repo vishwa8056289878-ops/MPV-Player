@@ -45,6 +45,20 @@ jobs:
           curl -fSL -o app/src/main/assets/tts/tokens.txt \
             "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/tokens.txt"
 
+          # Verify model sizes (fail fast if broken download or LFS pointer)
+          TTS_BYTES=$(stat -c%s app/src/main/assets/tts/model.onnx)
+          TOK_BYTES=$(stat -c%s app/src/main/assets/tts/tokens.txt)
+          echo "TTS model.onnx bytes: $TTS_BYTES | tokens.txt bytes: $TOK_BYTES"
+          if [ "$TTS_BYTES" -lt 10000000 ]; then
+            echo "ERROR: tts/model.onnx is too small ($TTS_BYTES bytes) - download failed or LFS pointer!"
+            exit 1
+          fi
+          if [ "$TOK_BYTES" -lt 50 ]; then
+            echo "ERROR: tts/tokens.txt is too small ($TOK_BYTES bytes)!"
+            exit 1
+          fi
+          echo "--- First 10 lines of Tamil tokens.txt ---"
+          head -n 10 app/src/main/assets/tts/tokens.txt
           ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/models/ app/src/main/assets/tts/
 
       - name: Setup Gradle
