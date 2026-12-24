@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -102,9 +103,13 @@ fun NeonGlassApp(
         )
     }
     var folders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
-    var aiStatus by remember { mutableStateOf("Initializing Offline Tamil AI...") }
+    var aiStatus by remember { mutableStateOf("Initializing Built-in Tamil Voice & AI...") }
     var activeUri by remember { mutableStateOf(initialUri) }
     var activeTitle by remember { mutableStateOf(initialUri?.lastPathSegment ?: "NeonGlass Video") }
+    var lastPlayedVideo by remember { mutableStateOf<VideoItem?>(null) }
+
+    var showAppSettings by remember { mutableStateOf(false) }
+    var appSettings by remember { mutableStateOf(AppSettings()) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -131,45 +136,78 @@ fun NeonGlassApp(
         }
     }
 
-    LaunchedEffect(activeUri) {
-        onToggleFullscreen(activeUri != null)
+    LaunchedEffect(activeUri, showAppSettings) {
+        onToggleFullscreen(activeUri != null && !showAppSettings)
     }
 
-    if (activeUri == null) {
-        MediaBrowserScreen(
-            folders = folders,
-            hasPermission = hasPermission,
-            aiStatus = aiStatus,
-            onRequestPermission = { permissionLauncher.launch(mediaPermission) },
-            onRefresh = {
-                if (hasPermission) scope.launch { folders = scanDeviceVideos(context) }
-            },
-            onPickExternalFile = { filePicker.launch(arrayOf("video/*")) },
-            onVideoSelected = { video ->
-                activeTitle = video.name
-                activeUri = video.uri
-            }
-        )
-    } else {
-        BackHandler {
-            tamilPipeline.stopSpeaking()
-            mpv.setVolume(100.0)
-            mpv.stop()
-            activeUri = null
+    when {
+        showAppSettings -> {
+            BackHandler { showAppSettings = false }
+            SettingsRootScreen(
+                settings = appSettings,
+                allFolderNames = folders.map { it.name },
+                onUpdateSettings = { appSettings = it },
+                onForceRescan = {
+                    if (hasPermission) {
+                        scope.launch { folders = scanDeviceVideos(context) }
+                    }
+                },
+                onApplyMpvConf = { conf -> mpv.applyCustomConf(conf) },
+                onBack = { showAppSettings = false }
+            )
         }
-        NeonGlassPlayerScreen(
-            mpv = mpv,
-            tamilPipeline = tamilPipeline,
-            videoUri = activeUri!!,
-            videoTitle = activeTitle,
-            aiStatus = aiStatus,
-            onBackToBrowser = {
+
+        activeUri == null -> {
+            val visibleFolders = folders.filter { it.name !in appSettings.excludedFolders }
+            MediaBrowserScreen(
+                folders = visibleFolders,
+                hasPermission = hasPermission,
+                aiStatus = aiStatus,
+                lastPlayedVideo = if (appSettings.markLastPlayed) lastPlayedVideo else null,
+                showFloatingPlayButton = appSettings.showFloatingPlayButton && lastPlayedVideo != null,
+                onRequestPermission = { permissionLauncher.launch(mediaPermission) },
+                onRefresh = {
+                    if (hasPermission) scope.launch { folders = scanDeviceVideos(context) }
+                },
+                onPickExternalFile = { filePicker.launch(arrayOf("video/*")) },
+                onOpenSettings = { showAppSettings = true },
+                onPlayLast = {
+                    lastPlayedVideo?.let {
+                        activeTitle = it.name
+                        activeUri = it.uri
+                    }
+                },
+                onVideoSelected = { video ->
+                    lastPlayedVideo = video
+                    activeTitle = video.name
+                    activeUri = video.uri
+                }
+            )
+        }
+
+        else -> {
+            BackHandler {
                 tamilPipeline.stopSpeaking()
                 mpv.setVolume(100.0)
                 mpv.stop()
                 activeUri = null
             }
-        )
+            NeonGlassPlayerScreen(
+                mpv = mpv,
+                tamilPipeline = tamilPipeline,
+                videoUri = activeUri!!,
+                videoTitle = activeTitle,
+                aiStatus = aiStatus,
+                appSettings = appSettings,
+                onUpdateAppSettings = { appSettings = it },
+                onBackToBrowser = {
+                    tamilPipeline.stopSpeaking()
+                    mpv.setVolume(100.0)
+                    mpv.stop()
+                    activeUri = null
+                }
+            )
+        }
     }
 }
 
@@ -180,6 +218,8 @@ fun NeonGlassPlayerScreen(
     videoUri: Uri,
     videoTitle: String,
     aiStatus: String,
+    appSettings: AppSettings,
+    onUpdateAppSettings: (AppSettings) -> Unit,
     onBackToBrowser: () -> Unit
 ) {
     var showControls by remember { mutableStateOf(true) }
@@ -218,7 +258,29 @@ fun NeonGlassPlayerScreen(
     var audioDelay by remember { mutableStateOf(0.0) }
     var subDelay by remember { mutableStateOf(0.0) }
     var speed by remember { mutableStateOf(1.0) }
-    var customConf by remember { mutableStateOf("# Custom mpv.conf\nframedrop=decoder+vo\n") }
+    var customConf by remember { mutableStateOf(appSettings.customMpvConf) }
+
+    // Sync Subtitle Appearance Settings directly to MPV embedded subtitles
+    LaunchedEffect(
+        appSettings.subColorHex,
+        appSettings.subFontSizeSp,
+        appSettings.subBgMode,
+        appSettings.subBold
+    ) {
+        val bgHex = when (appSettings.subBgMode) {
+            "Black" -> "#FF000000"
+            "Translucent" -> "#88000000"
+            else -> "#00000000"
+        }
+        mpv.applyCustomConf(
+            """
+            sub-color=${appSettings.subColorHex}
+            sub-font-size=${(appSettings.subFontSizeSp * 2.5f).toInt()}
+            sub-back-color=$bgHex
+            sub-bold=${if (appSettings.subBold) "yes" else "no"}
+            """.trimIndent()
+        )
+    }
 
     // Poll MPV playback position & pause state
     LaunchedEffect(videoUri) {
@@ -230,7 +292,7 @@ fun NeonGlassPlayerScreen(
         }
     }
 
-    // Continuous Offline Audio -> Tamil Voice Dub + Subtitles Loop
+    // Continuous Offline Audio -> Built-in Tamil Voice Dub + Subtitles Loop
     LaunchedEffect(videoUri, aiTamilDubActive, aiTamilSubActive) {
         if (!aiTamilDubActive && !aiTamilSubActive) {
             tamilPipeline.stopSpeaking()
@@ -239,7 +301,6 @@ fun NeonGlassPlayerScreen(
             return@LaunchedEffect
         }
 
-        // Duck original movie audio to 15% when Tamil AI Voice Dub is active
         mpv.setVolume(if (aiTamilDubActive) 15.0 else 100.0)
 
         var lastChunkBucket = -1L
@@ -271,7 +332,7 @@ fun NeonGlassPlayerScreen(
             .background(Color.Black)
             .clickable { showControls = !showControls }
     ) {
-        // 1. Native MPV Video Surface (with proper aspect ratio sizing)
+        // 1. Native MPV Video Surface
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -293,18 +354,25 @@ fun NeonGlassPlayerScreen(
             }
         )
 
-        // 2. Pure White Tamil Subtitle Overlay (NO background box, NO border)
+        // 2. Customizable Tamil Subtitle Overlay (Defaults to Pure White, No Background)
         if ((aiTamilSubActive || aiTamilDubActive) && tamilSubText.isNotEmpty()) {
+            val subBgColor = when (appSettings.subBgMode) {
+                "Black" -> Color.Black
+                "Translucent" -> Color(0x88000000)
+                else -> Color.Transparent
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = if (showControls && !isLocked) 128.dp else 32.dp, start = 24.dp, end = 24.dp)
+                    .background(subBgColor, RoundedCornerShape(8.dp))
+                    .padding(horizontal = if (appSettings.subBgMode == "None") 0.dp else 12.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = tamilSubText,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = parseHexColor(appSettings.subColorHex),
+                    fontSize = appSettings.subFontSizeSp.sp,
+                    fontWeight = if (appSettings.subBold) FontWeight.Bold else FontWeight.Normal,
                     textAlign = TextAlign.Center,
                     style = TextStyle(
                         shadow = Shadow(
@@ -332,7 +400,6 @@ fun NeonGlassPlayerScreen(
 
         // 4. Glass-Neon Top & Bottom Controls
         if (showControls && !isLocked) {
-            // Top Bar
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -380,7 +447,6 @@ fun NeonGlassPlayerScreen(
                 }
             }
 
-            // Bottom Dock with Seekbar + Playback + Track + Tamil AI Buttons
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -389,7 +455,6 @@ fun NeonGlassPlayerScreen(
                     .neonGlassCard(22)
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                // Seekbar + Timestamps
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -417,13 +482,12 @@ fun NeonGlassPlayerScreen(
                     )
                 }
 
-                // Controls Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { mpv.seekRelative(-10) }) {
+                    IconButton(onClick = { mpv.seekRelative(-appSettings.doubleTapSeekSec) }) {
                         Icon(Icons.Default.Replay10, "Back 10s", tint = Color.White)
                     }
                     IconButton(onClick = { mpv.togglePause() }) {
@@ -434,10 +498,9 @@ fun NeonGlassPlayerScreen(
                             modifier = Modifier.size(34.dp)
                         )
                     }
-                    IconButton(onClick = { mpv.seekRelative(10) }) {
+                    IconButton(onClick = { mpv.seekRelative(appSettings.doubleTapSeekSec) }) {
                         Icon(Icons.Default.Forward10, "Forward 10s", tint = Color.White)
                     }
-                    // Audio Track + AI Tamil Dub Selector
                     IconButton(onClick = {
                         audioTracks = mpv.getTracks("audio")
                         showAudioDialog = true
@@ -448,7 +511,6 @@ fun NeonGlassPlayerScreen(
                             tint = if (aiTamilDubActive) NeonMagenta else Color.White
                         )
                     }
-                    // Subtitle Track + AI Tamil Sub Selector
                     IconButton(onClick = {
                         subTracks = mpv.getTracks("sub")
                         showSubDialog = true
@@ -459,7 +521,6 @@ fun NeonGlassPlayerScreen(
                             tint = if (aiTamilSubActive) NeonCyan else Color.White
                         )
                     }
-                    // One-Tap Live AI Tamil Audio Dub + Subtitle Toggle
                     IconButton(onClick = {
                         val nextState = !aiTamilDubActive
                         aiTamilDubActive = nextState
@@ -491,7 +552,6 @@ fun NeonGlassPlayerScreen(
                 ) {
                     Text("AUDIO TRACK & AI TAMIL DUB", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
 
-                    // AI Live Tamil Dub Option inside Audio Track Menu
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -506,8 +566,8 @@ fun NeonGlassPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("AI Live Tamil Dub (Offline)", color = NeonMagenta, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Translates audio & speaks in Tamil", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                            Text("AI Live Tamil Dub (Built-in Voice)", color = NeonMagenta, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("100% offline Tamil voice + subtitles", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
                         }
                         if (aiTamilDubActive) Icon(Icons.Default.Check, null, tint = NeonCyan)
                     }
@@ -546,7 +606,7 @@ fun NeonGlassPlayerScreen(
             }
         }
 
-        // 6. Subtitle Track & AI Tamil Subtitle Dialog
+        // 6. Subtitle Track & Quick Style Dialog
         if (showSubDialog) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color(0x99000000)).clickable { showSubDialog = false },
@@ -560,7 +620,7 @@ fun NeonGlassPlayerScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("SUBTITLES", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("SUBTITLES & STYLE", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -572,15 +632,39 @@ fun NeonGlassPlayerScreen(
                             .padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("AI Offline Tamil Subtitles (White)", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("AI Offline Tamil Subtitles", color = NeonCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         if (aiTamilSubActive) Icon(Icons.Default.Check, null, tint = NeonCyan)
                     }
+
+                    // Quick In-Player Font Size & Colour Controls
+                    Text("Size: ${appSettings.subFontSizeSp.toInt()} sp", color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = appSettings.subFontSizeSp,
+                        onValueChange = { onUpdateAppSettings(appSettings.copy(subFontSizeSp = it)) },
+                        valueRange = 14f..36f
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SUB_COLOR_OPTIONS.forEach { (name, hex) ->
+                            Text(
+                                text = name,
+                                color = parseHexColor(hex),
+                                fontSize = 12.sp,
+                                fontWeight = if (appSettings.subColorHex == hex) FontWeight.ExtraBold else FontWeight.Normal,
+                                modifier = Modifier.clickable {
+                                    onUpdateAppSettings(appSettings.copy(subColorHex = hex))
+                                }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable {
                             mpv.selectSubTrack(0)
                             aiTamilSubActive = false
                             showSubDialog = false
-                        }.padding(vertical = 8.dp)
+                        }.padding(vertical = 6.dp)
                     ) {
                         Text("Disable All Subtitles", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
                     }
@@ -590,7 +674,7 @@ fun NeonGlassPlayerScreen(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 mpv.selectSubTrack(track.id)
                                 showSubDialog = false
-                            }.padding(vertical = 8.dp),
+                            }.padding(vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(label, color = Color.White, fontSize = 13.sp)
@@ -626,38 +710,31 @@ fun NeonGlassPlayerScreen(
                     }
                 }
 
-                // HW Decoder Selector
                 SettingCycleRow("HW Decode (HEVC/H264)", hwDecMode) {
                     hwDecMode = hwDecModes[(hwDecModes.indexOf(hwDecMode) + 1) % hwDecModes.size]
                     mpv.setHwDec(hwDecMode)
                 }
-                // Video Output Selector
                 SettingCycleRow("Video Output (vo)", voMode) {
                     voMode = voModes[(voModes.indexOf(voMode) + 1) % voModes.size]
                     mpv.setVo(voMode)
                 }
-                // HDR Tone Mapping
                 SettingCycleRow("HDR Tone Mapping", toneMap) {
                     toneMap = toneMaps[(toneMaps.indexOf(toneMap) + 1) % toneMaps.size]
                     mpv.setToneMapping(toneMap)
                 }
-                // Aspect Ratio
                 SettingCycleRow("Aspect Ratio", aspectModes[aspectIndex]) {
                     aspectIndex = (aspectIndex + 1) % aspectModes.size
                     mpv.setAspectMode(aspectModes[aspectIndex])
                 }
-                // Cache Size
                 SettingCycleRow("4K Demuxer Cache", cacheSize) {
                     cacheSize = cacheSizes[(cacheSizes.indexOf(cacheSize) + 1) % cacheSizes.size]
                     mpv.setCacheSize(cacheSize)
                 }
-                // Frame Drop
                 SettingCycleRow("Frame Drop", frameDrop) {
                     frameDrop = frameDropModes[(frameDropModes.indexOf(frameDrop) + 1) % frameDropModes.size]
                     mpv.setFrameDrop(frameDrop)
                 }
 
-                // Stereo Downmix Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -670,18 +747,15 @@ fun NeonGlassPlayerScreen(
                     })
                 }
 
-                // Audio Delay (+/- 0.1s)
                 DelayControlRow("Audio Delay", audioDelay) { newVal ->
                     audioDelay = newVal
                     mpv.setAudioDelay(newVal)
                 }
-                // Subtitle Delay (+/- 0.1s)
                 DelayControlRow("Sub Delay", subDelay) { newVal ->
                     subDelay = newVal
                     mpv.setSubDelay(newVal)
                 }
 
-                // Playback Speed
                 Text("Speed: ${"%.2f".format(speed)}x", color = NeonCyan, fontSize = 12.sp)
                 Slider(
                     value = speed.toFloat(),
@@ -689,7 +763,6 @@ fun NeonGlassPlayerScreen(
                     valueRange = 0.5f..2.5f
                 )
 
-                // Live mpv.conf Editor + Apply
                 OutlinedTextField(
                     value = customConf,
                     onValueChange = { customConf = it },
@@ -698,7 +771,10 @@ fun NeonGlassPlayerScreen(
                     textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 11.sp)
                 )
                 Button(
-                    onClick = { mpv.applyCustomConf(customConf) },
+                    onClick = {
+                        onUpdateAppSettings(appSettings.copy(customMpvConf = customConf))
+                        mpv.applyCustomConf(customConf)
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = NeonMagenta),
                     modifier = Modifier.fillMaxWidth()
                 ) {
