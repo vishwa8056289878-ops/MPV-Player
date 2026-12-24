@@ -1,0 +1,52 @@
+name: Build NeonGlassMPV APK (Cloud + Bundled AI Model)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Download Sherpa-ONNX AAR & Whisper Tiny INT8 Model (No Local Storage Needed)
+        run: |
+          mkdir -p app/libs app/src/main/assets/models
+
+          # 1. Fetch latest Sherpa-ONNX Android AAR from GitHub Releases
+          AAR_URL=$(curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest \
+            | grep "browser_download_url" | grep "sherpa-onnx-.*\\.aar" | head -n 1 | cut -d '"' -f 4)
+          curl -L -o app/libs/sherpa-onnx.aar "$AAR_URL"
+
+          # 2. Fetch Whisper Tiny Multilingual INT8 ONNX model (~75 MB)
+          curl -L -o whisper-tiny.tar.bz2 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2"
+          tar -xjf whisper-tiny.tar.bz2
+          cp sherpa-onnx-whisper-tiny/tiny-encoder.int8.onnx app/src/main/assets/models/
+          cp sherpa-onnx-whisper-tiny/tiny-decoder.int8.onnx app/src/main/assets/models/
+          cp sherpa-onnx-whisper-tiny/tiny-tokens.txt app/src/main/assets/models/
+          rm -rf whisper-tiny.tar.bz2 sherpa-onnx-whisper-tiny
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build arm64-v8a Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeonGlassMPV-arm64-v8a
+          path: app/build/outputs/apk/debug/*.apk
