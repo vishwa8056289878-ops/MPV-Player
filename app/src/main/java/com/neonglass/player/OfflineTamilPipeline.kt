@@ -1,12 +1,13 @@
 package com.neonglass.player
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -14,19 +15,21 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.nio.ByteOrder
-import java.util.Locale
 import kotlin.coroutines.resume
 
 class OfflineTamilPipeline(private val context: Context) {
     private var recognizer: OfflineRecognizer? = null
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private var tamilVoiceInstalled = false
+    private var tamilTts: OfflineTts? = null
+    private var audioTrack: AudioTrack? = null
 
     private val translator = Translation.getClient(
         TranslatorOptions.Builder()
@@ -36,48 +39,54 @@ class OfflineTamilPipeline(private val context: Context) {
     )
 
     fun initialize(onStatus: (String) -> Unit) {
+        // 1. Offline Whisper Tiny INT8 (Speech-to-Text)
         val whisperConfig = OfflineWhisperModelConfig(
             encoder = "models/tiny-encoder.int8.onnx",
             decoder = "models/tiny-decoder.int8.onnx",
             language = "en",
             task = "transcribe"
         )
-        val modelConfig = OfflineModelConfig(
-            whisper = whisperConfig,
-            tokens = "models/tiny-tokens.txt",
-            numThreads = 4,
-            provider = "cpu"
-        )
         recognizer = OfflineRecognizer(
             assetManager = context.assets,
-            config = OfflineRecognizerConfig(modelConfig = modelConfig)
+            config = OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    whisper = whisperConfig,
+                    tokens = "models/tiny-tokens.txt",
+                    numThreads = 4,
+                    provider = "cpu"
+                )
+            )
         )
 
-        tts = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("ta", "IN"))
-                ttsReady = true
-                tamilVoiceInstalled =
-                    res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                tts?.setSpeechRate(1.12f)
-            }
+        // 2. Bundled Offline Tamil Voice (MMS-TTS Tamil inside APK)
+        runCatching {
+            val vitsConfig = OfflineTtsVitsModelConfig(
+                model = "tts/model.onnx",
+                tokens = "tts/tokens.txt"
+            )
+            tamilTts = OfflineTts(
+                assetManager = context.assets,
+                config = OfflineTtsConfig(
+                    model = OfflineTtsModelConfig(
+                        vits = vitsConfig,
+                        numThreads = 2,
+                        provider = "cpu"
+                    )
+                )
+            )
         }
 
+        // 3. Offline English -> Tamil Translator
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
-                val voiceNote = if (tamilVoiceInstalled) "Offline Tamil AI + Voice Ready"
-                else "Offline Tamil AI Ready (Install Tamil TTS in Phone Settings for Voice)"
-                onStatus(voiceNote)
+                val voiceState = if (tamilTts != null) "Built-in Tamil Voice + AI Ready" else "Tamil Subtitles Ready"
+                onStatus(voiceState)
             }
             .addOnFailureListener {
-                onStatus("Whisper Ready (Connect Wi-Fi once for 30MB Tamil Pack)")
+                onStatus("Built-in Voice Ready (Connect Wi-Fi once for 30MB Tamil Pack)")
             }
     }
 
-    /**
-     * Extracts a 5-second audio chunk at [startUs], runs Whisper Tiny INT8 offline,
-     * translates to Tamil, and optionally speaks it via Tamil TTS.
-     */
     suspend fun processChunk(
         videoUri: Uri,
         startUs: Long,
@@ -93,24 +102,60 @@ class OfflineTamilPipeline(private val context: Context) {
         val rawText = recognizer?.getResult(stream)?.text?.trim().orEmpty()
         stream.release()
 
-        // Strip Whisper non-speech tags like [bell], (music), [BLANK_AUDIO]
-        val cleanText = rawText
-            .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
-            .trim()
+        val cleanText = rawText.replace(Regex("\\[.*?\\]|\\(.*?\\)"), "").trim()
         if (cleanText.length < 2) return@withContext null
 
         val tamilText = translateOffline(cleanText) ?: return@withContext null
-        if (speakTamil && ttsReady) {
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-            }
-            tts?.speak(tamilText, TextToSpeech.QUEUE_FLUSH, params, "ta_dub_${startUs}")
+        if (speakTamil) {
+            speakBundledTamil(tamilText)
         }
         tamilText
     }
 
+    private fun speakBundledTamil(tamilText: String) {
+        val engine = tamilTts ?: return
+        runCatching {
+            val generated = engine.generate(text = tamilText, sid = 0, speed = 1.1f)
+            val samples = generated.samples
+            val sampleRate = generated.sampleRate
+            if (samples.isEmpty() || sampleRate <= 0) return
+
+            stopSpeaking()
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuf, samples.size * 4))
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+
+            audioTrack = track
+            track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+            track.play()
+        }
+    }
+
     fun stopSpeaking() {
-        tts?.stop()
+        runCatching {
+            audioTrack?.stop()
+            audioTrack?.release()
+            audioTrack = null
+        }
     }
 
     private suspend fun translateOffline(text: String): String? = suspendCancellableCoroutine { cont ->
@@ -123,19 +168,19 @@ class OfflineTamilPipeline(private val context: Context) {
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(context, uri, null)
-            var audioTrack = -1
+            var audioTrackIdx = -1
             for (i in 0 until extractor.trackCount) {
                 val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("audio/")) {
-                    audioTrack = i
+                    audioTrackIdx = i
                     break
                 }
             }
-            if (audioTrack == -1) return FloatArray(0)
+            if (audioTrackIdx == -1) return FloatArray(0)
 
-            extractor.selectTrack(audioTrack)
+            extractor.selectTrack(audioTrackIdx)
             extractor.seekTo(startUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            val format = extractor.getTrackFormat(audioTrack)
+            val format = extractor.getTrackFormat(audioTrackIdx)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return FloatArray(0)
             val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -192,8 +237,9 @@ class OfflineTamilPipeline(private val context: Context) {
     }
 
     fun release() {
+        stopSpeaking()
         recognizer?.release()
+        tamilTts?.release()
         translator.close()
-        tts?.shutdown()
     }
 }
