@@ -19,12 +19,7 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Set up Python 3.11 (For Bundling Offline Tamil Voice)
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Download Sherpa-ONNX, Whisper INT8 & Bundle Offline Tamil TTS
+      - name: Download Sherpa-ONNX, Whisper INT8 & Pre-Exported Tamil TTS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -44,61 +39,11 @@ jobs:
           cp sherpa-onnx-whisper-tiny/tiny-tokens.txt app/src/main/assets/models/
           rm -rf whisper-tiny.tar.bz2 sherpa-onnx-whisper-tiny
 
-          # 3. Export Offline Tamil Neural Voice (facebook/mms-tts-tam) to Sherpa-ONNX VITS format
-          pip install --quiet torch transformers onnx onnxruntime
-          python3 - << 'EOF'
-          import json, torch, onnx
-          from transformers import VitsModel, AutoTokenizer
-
-          model_id = "facebook/mms-tts-tam"
-          model = VitsModel.from_pretrained(model_id).eval()
-          tokenizer = AutoTokenizer.from_pretrained(model_id)
-
-          # Save tokens.txt for sherpa-onnx
-          vocab = tokenizer.get_vocab()
-          with open("app/src/main/assets/tts/tokens.txt", "w", encoding="utf-8") as f:
-              for token, idx in sorted(vocab.items(), key=lambda x: x[1]):
-                  f.write(f"{token} {idx}\n")
-
-          # Export ONNX model
-          class Wrapper(torch.nn.Module):
-              def __init__(self, m):
-                  super().__init__()
-                  self.m = m
-              def forward(self, x, x_length, noise_scale, length_scale, noise_scale_w):
-                  out = self.m(input_ids=x, attention_mask=torch.ones_like(x))
-                  return out.waveform.unsqueeze(1)
-
-          dummy_x = torch.tensor([[1, 2, 3, 4]], dtype=torch.int64)
-          dummy_len = torch.tensor([4], dtype=torch.int64)
-          out_path = "app/src/main/assets/tts/model.onnx"
-          torch.onnx.export(
-              Wrapper(model),
-              (dummy_x, dummy_len, torch.tensor([0.667]), torch.tensor([1.0]), torch.tensor([0.8])),
-              out_path,
-              input_names=["x", "x_length", "noise_scale", "length_scale", "noise_scale_w"],
-              output_names=["y"],
-              dynamic_axes={"x": {0: "batch", 1: "seq"}, "y": {0: "batch", 2: "samples"}},
-              opset_version=14
-          )
-
-          # Attach sherpa-onnx VITS metadata
-          m_onnx = onnx.load(out_path)
-          meta = {
-              "model_type": "vits",
-              "comment": "mms-tts-tam",
-              "language": "Tamil",
-              "sample_rate": str(model.config.sampling_rate),
-              "n_speakers": "1",
-              "add_blank": "1",
-              "frontend": "characters",
-          }
-          for k, v in meta.items():
-              p = m_onnx.metadata_props.add()
-              p.key = k
-              p.value = v
-          onnx.save(m_onnx, out_path)
-          EOF
+          # 3. Pre-exported Sherpa-ONNX Offline Tamil Neural Voice (MMS-TTS Tamil)
+          curl -fSL -o app/src/main/assets/tts/model.onnx \
+            "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/model.onnx"
+          curl -fSL -o app/src/main/assets/tts/tokens.txt \
+            "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/tokens.txt"
 
           ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/models/ app/src/main/assets/tts/
 
