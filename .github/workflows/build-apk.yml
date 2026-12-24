@@ -1,4 +1,4 @@
-name: Build NeonGlassMPV APK (Cloud + Bundled AI Model)
+name: Build NeonGlassMPV APK (Cloud + Bundled Whisper & Tamil Voice)
 
 on:
   push:
@@ -19,18 +19,23 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Download Sherpa-ONNX AAR & Whisper Tiny INT8 Model
+      - name: Set up Python 3.11 (For Bundling Offline Tamil Voice)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download Sherpa-ONNX, Whisper INT8 & Bundle Offline Tamil TTS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          mkdir -p app/libs app/src/main/assets/models
+          mkdir -p app/libs app/src/main/assets/models app/src/main/assets/tts
 
-          # 1. Download verified Sherpa-ONNX Android AAR directly
+          # 1. Sherpa-ONNX Android AAR
           curl -fSL -o app/libs/sherpa-onnx.aar \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-2.0.1.aar"
 
-          # 2. Fetch Whisper Tiny Multilingual INT8 ONNX model (~75 MB)
+          # 2. Whisper Tiny Multilingual INT8 (~75 MB)
           curl -fSL -o whisper-tiny.tar.bz2 \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2"
           tar -xjf whisper-tiny.tar.bz2
@@ -39,8 +44,63 @@ jobs:
           cp sherpa-onnx-whisper-tiny/tiny-tokens.txt app/src/main/assets/models/
           rm -rf whisper-tiny.tar.bz2 sherpa-onnx-whisper-tiny
 
-          # Verify downloaded files exist and are non-empty
-          ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/models/
+          # 3. Export Offline Tamil Neural Voice (facebook/mms-tts-tam) to Sherpa-ONNX VITS format
+          pip install --quiet torch transformers onnx onnxruntime
+          python3 - << 'EOF'
+          import json, torch, onnx
+          from transformers import VitsModel, AutoTokenizer
+
+          model_id = "facebook/mms-tts-tam"
+          model = VitsModel.from_pretrained(model_id).eval()
+          tokenizer = AutoTokenizer.from_pretrained(model_id)
+
+          # Save tokens.txt for sherpa-onnx
+          vocab = tokenizer.get_vocab()
+          with open("app/src/main/assets/tts/tokens.txt", "w", encoding="utf-8") as f:
+              for token, idx in sorted(vocab.items(), key=lambda x: x[1]):
+                  f.write(f"{token} {idx}\n")
+
+          # Export ONNX model
+          class Wrapper(torch.nn.Module):
+              def __init__(self, m):
+                  super().__init__()
+                  self.m = m
+              def forward(self, x, x_length, noise_scale, length_scale, noise_scale_w):
+                  out = self.m(input_ids=x, attention_mask=torch.ones_like(x))
+                  return out.waveform.unsqueeze(1)
+
+          dummy_x = torch.tensor([[1, 2, 3, 4]], dtype=torch.int64)
+          dummy_len = torch.tensor([4], dtype=torch.int64)
+          out_path = "app/src/main/assets/tts/model.onnx"
+          torch.onnx.export(
+              Wrapper(model),
+              (dummy_x, dummy_len, torch.tensor([0.667]), torch.tensor([1.0]), torch.tensor([0.8])),
+              out_path,
+              input_names=["x", "x_length", "noise_scale", "length_scale", "noise_scale_w"],
+              output_names=["y"],
+              dynamic_axes={"x": {0: "batch", 1: "seq"}, "y": {0: "batch", 2: "samples"}},
+              opset_version=14
+          )
+
+          # Attach sherpa-onnx VITS metadata
+          m_onnx = onnx.load(out_path)
+          meta = {
+              "model_type": "vits",
+              "comment": "mms-tts-tam",
+              "language": "Tamil",
+              "sample_rate": str(model.config.sampling_rate),
+              "n_speakers": "1",
+              "add_blank": "1",
+              "frontend": "characters",
+          }
+          for k, v in meta.items():
+              p = m_onnx.metadata_props.add()
+              p.key = k
+              p.value = v
+          onnx.save(m_onnx, out_path)
+          EOF
+
+          ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/models/ app/src/main/assets/tts/
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
